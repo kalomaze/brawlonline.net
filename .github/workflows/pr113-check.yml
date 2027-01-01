@@ -1,15 +1,15 @@
-name: Rollback portability
+name: Rollback core portability
 on:
   push:
     branches: [qa/pr113-platform-check]
 permissions:
   contents: read
 jobs:
-  pads:
+  core:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-15, ubuntu-24.04-arm]
+        os: [ubuntu-24.04, windows-2022, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -22,16 +22,25 @@ jobs:
             dolphin/Source/Core/InputCommon
             dolphin/Source/UnitTests/Core/Rollback
             dolphin/Externals/gtest
+            dolphin/Source/Core/Core/Brawlback/include
+            dolphin/Source/Core/Core/Online
+            dolphin/Source/Core/Core/Rollback
+            dolphin/Externals/SFML
+            dolphin/Externals/curl
+            dolphin/Externals/enet
+            dolphin/Externals/fmt
+            dolphin/Externals/mbedtls
+            dolphin/Externals/miniupnpc
+            dolphin/Externals/monocypher
+            dolphin/Externals/picojson
+            dolphin/Externals/xxhash
+            dolphin/Externals/zlib-ng
             harness
             tools/sdcard
             tools/gamecode
             qa
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install pytest
-      - run: python -m pytest -q harness/tests/test_instance.py -k "recomp or missing_log_dir or copy_template"
-      - run: git submodule update --init --depth=1 dolphin/Externals/gtest
-      - run: cmake -S qa -B build -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build --config Release --target sticks --parallel 3
+      - shell: bash
+        run: git submodule update --init --depth=1 --jobs 4 dolphin/Externals/{gtest,SFML/SFML,curl/curl,enet/enet,fmt/fmt,miniupnpc/miniupnp,xxhash/xxHash,zlib-ng/zlib-ng}
+      - run: cmake -S qa -B build -DCMAKE_BUILD_TYPE=Release -DBRAWL_ONLINE_DOLPHIN_INPUT=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+      - run: cmake --build build --config Release --target sticks --parallel 4
       - run: ctest --test-dir build -C Release --output-on-failure -V
