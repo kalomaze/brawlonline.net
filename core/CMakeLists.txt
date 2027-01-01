@@ -39,6 +39,7 @@ add_library(brawl_online_core STATIC
   include/BrawlOnline/Online/TagCheck.h
   include/BrawlOnline/Online/Timeouts.h
   include/BrawlOnline/Online/User.h
+  include/BrawlOnline/Rollback/ControllerHistory.h
   include/BrawlOnline/Rollback/GameplayRollback.h
   include/BrawlOnline/Rollback/GameplaySession.h
   include/BrawlOnline/Rollback/InputEquivalence.h
@@ -78,6 +79,7 @@ add_library(brawl_online_core STATIC
   src/Online/SpectatorChat.cpp
   src/Online/TagCheck.cpp
   src/Online/User.cpp
+  src/Rollback/ControllerHistory.cpp
   src/Rollback/GameplayRollback.cpp
   src/Rollback/GameplaySession.cpp
   src/Rollback/InputEquivalence.cpp

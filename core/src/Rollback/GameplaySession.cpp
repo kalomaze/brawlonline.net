@@ -65,6 +65,7 @@
 #include "Core/Rollback/ClipRecorder.h"
 #include "Core/Rollback/FrameProfile.h"
 #include "Core/Online/MatchQoS.h"
+#include "BrawlOnline/Rollback/ControllerHistory.h"
 #include "BrawlOnline/Rollback/GameplayRollback.h"
 #include "Core/Rollback/InputSuggest.h"
 #include "Core/Rollback/InputTrace.h"
@@ -688,6 +689,8 @@ struct State
   };
   std::array<PlayedInput, MAX_ROLLBACK_FRAMES + 1> played{};
   bool check_inputs = false;
+  bool check_history = false;
+  u64 extra_skips = 0;
   u64 frames_skipped = 0;
   int iteration = 0;
   bool resim_pass = false;
@@ -5319,6 +5322,11 @@ void ResetRunStats()
   s.check_inputs = check && std::string_view(check) == "1" && s.num_players == 2 &&
                    (test || (s.mode == Mode::Network && !s.net_opts.hash_regions)) &&
                    !std::getenv("PPR_GPRB_DUMP_FRAMES") && !std::getenv("PPR_GPRB_PASS_LOG");
+  const char* history = std::getenv("PPR_GPRB_CONTROLLER_HISTORY");
+  s.check_history = s.check_inputs && history && std::string_view(history) == "1";
+  if (s.check_history)
+    ControllerHistory::Reset();
+  s.extra_skips = 0;
   s.frames_skipped = 0;
   s.played.fill({});
   s.ops.Clear();
@@ -6412,6 +6420,8 @@ void PerformQueuedSave(Core::System& system)
   const Guest g(system.GetMemory());
   FrameRecord rec;
   const u32 crc = FrameChecksum(g, &rec);
+  if (s.check_history)
+    ControllerHistory::Capture(system, s.queued_save.frame);
   if (s.queued_save.checksum)
     *s.queued_save.checksum = crc;
   RegionDump(system, s.queued_save.frame);
@@ -7383,8 +7393,8 @@ void LogRngCalls(s64 frame, std::string_view why)
 // Keep the longest prefix of a correction that the game read just as it would read the
 // corrected pads. If all of it agrees, the live state is already right. Otherwise load the
 // last matching frame, but only if the engine still has its snapshot (NeedsSnapshot).
-void ShortenRollback(GekkoGameEvent** events, int count, int& advances, int& load_frame,
-                     int& load_before)
+void ShortenRollback(Core::System& system, GekkoGameEvent** events, int count, int& advances,
+                     int& load_frame, int& load_before)
 {
   if (s.phase != Phase::Running || s.gone_enabled || s.sample_every || s.newest_snapshot_skipped ||
       load_before != 0 || load_frame < 0 || advances < 2 || advances > MAX_ROLLBACK_FRAMES + 1 ||
@@ -7406,6 +7416,8 @@ void ShortenRollback(GekkoGameEvent** events, int count, int& advances, int& loa
       return;
   }
 
+  std::array<ControllerHistory::Correction, MAX_ROLLBACK_FRAMES> corrections;
+  bool same = true;
   int skip = 0;
   for (int i = 0; i < advances - 1; ++i)
   {
@@ -7413,7 +7425,8 @@ void ShortenRollback(GekkoGameEvent** events, int count, int& advances, int& loa
     const auto& played = s.played[frame % s.played.size()];
     if (played.frame != frame || s.history[frame % s.history.size()].frame != frame)
       break;
-    PadSlots actual = s.ops.slots[i];
+    corrections[i] = {&played.slots, s.ops.slots[i]};
+    auto& actual = corrections[i].actual;
     CountdownInputAfter(&actual, frame);
     if (s.mode == Mode::SyncTest)
     {
@@ -7426,10 +7439,29 @@ void ShortenRollback(GekkoGameEvent** events, int count, int& advances, int& loa
           std::memcpy(actual.data() + p * INPUT_SIZE, injected->data() + p * INPUT_SIZE, INPUT_SIZE);
       }
     }
-    if (!InputEquivalence::Same(played.reader, played.slots, actual))
+    same = same && InputEquivalence::Same(played.reader, played.slots, actual);
+    if (same)
+    {
+      if (frame == s.current_frame || BrawlOnline::GetEngine().SlotsBackForTag(frame) >= 1)
+        skip = i + 1;
+    }
+    else if (!s.check_history)
+    {
       break;
-    if (frame == s.current_frame || BrawlOnline::GetEngine().SlotsBackForTag(frame) >= 1)
-      skip = i + 1;
+    }
+    else if (frame == s.current_frame)
+    {
+      // A later load would undo a live repair. Only try this for a complete, tagged burst.
+      // Keep the ordinary matching prefix if any port needs to be simulated.
+      const auto& previous = s.played[load_frame % s.played.size()];
+      if (previous.frame == load_frame &&
+          ControllerHistory::TryCorrect(system, previous.frame + 1, previous.slots,
+                                        std::span(corrections).first(i + 1)))
+      {
+        s.extra_skips += i + 1 - skip;
+        skip = i + 1;
+      }
+    }
   }
   if (skip == 0)
     return;
@@ -7440,6 +7472,8 @@ void ShortenRollback(GekkoGameEvent** events, int count, int& advances, int& loa
     const int frame = s.ops.adv_frame[i];
     if (s.ops.checksum_ptr[i])
       *s.ops.checksum_ptr[i] = s.history[frame % s.history.size()].checksum;
+    if (s.check_history)
+      s.played[frame % s.played.size()].slots = corrections[i].actual;
     CountdownInputAfter(&s.ops.slots[i], frame);
     Replay::OnPass(frame, s.ops.slots[i]);
   }
@@ -7620,7 +7654,7 @@ bool ProcessGekkoUpdate(Core::System& system, GekkoGameEvent** events, int count
   }
 
   if (s.check_inputs && load_before >= 0)
-    ShortenRollback(events, count, num_adv, load_frame, load_before);
+    ShortenRollback(system, events, count, num_adv, load_frame, load_before);
   if (s.mode == Mode::SyncTest && s.st_opts.no_rollback && num_adv > 1)
   {
     // Ground truth: only the newest frame runs, from the state the previous update left.
@@ -7665,6 +7699,11 @@ bool ProcessGekkoUpdate(Core::System& system, GekkoGameEvent** events, int count
     {
       BeginBurst(system);
       LoadForRollback(system, slots_back);
+      if (s.check_history && !ControllerHistory::Restore(system, load_frame))
+      {
+        s.error = "Controller history does not match the loaded fighter";
+        return false;
+      }
       ++s.rollbacks;
       s.max_rollback = std::max<u64>(s.max_rollback, static_cast<u64>(frames_back));
       s.iteration = 0;
@@ -12066,6 +12105,7 @@ picojson::value Status()
   o["rollbacks"] = picojson::value(static_cast<double>(s.rollbacks));
   o["max_rollback_frames"] = picojson::value(static_cast<double>(s.max_rollback));
   o["frames_resimulated"] = picojson::value(static_cast<double>(s.frames_resimulated));
+  o["extra_resimulations_skipped"] = picojson::value(static_cast<double>(s.extra_skips));
   o["resimulations_skipped"] = picojson::value(static_cast<double>(s.frames_skipped));
   o["resim_hidden_passes"] = picojson::value(static_cast<double>(ResimHide::s_passes));
   o["snapshots_skipped"] = picojson::value(static_cast<double>(s.snapshots_skipped));
