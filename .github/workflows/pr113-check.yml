@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, ubuntu-24.04-arm]
+        os: [windows-2022, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -41,6 +41,18 @@ jobs:
             qa
       - shell: bash
         run: git submodule update --init --depth=1 --jobs 4 dolphin/Externals/{gtest,SFML/SFML,curl/curl,enet/enet,fmt/fmt,miniupnpc/miniupnp,xxhash/xxHash,zlib-ng/zlib-ng}
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -eo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip -o llvm.zip
+          echo '3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797  llvm.zip' | sha256sum -c
+          7z x -bd llvm.zip
+          cygpath -w "$PWD/llvm-mingw-20261215-ucrt-x86_64/bin" >> "$GITHUB_PATH"
+          echo 'CMAKE_GENERATOR=Ninja' >> "$GITHUB_ENV"
+          echo 'CC=clang' >> "$GITHUB_ENV"
+          echo 'CXX=clang++' >> "$GITHUB_ENV"
       - run: cmake -S qa -B build -DCMAKE_BUILD_TYPE=Release -DBRAWL_ONLINE_DOLPHIN_INPUT=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
       - run: cmake --build build --config Release --target sticks --parallel 4
       - run: ctest --test-dir build -C Release --output-on-failure -V
