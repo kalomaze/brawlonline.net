@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
 project(rollback_core LANGUAGES C CXX)
+if(MSVC)
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/Zc:preprocessor>" /utf-8 /bigobj)
+endif()
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 add_subdirectory(../dolphin/Externals/gtest gtest EXCLUDE_FROM_ALL)
 add_subdirectory(../core/standalone core EXCLUDE_FROM_ALL)
